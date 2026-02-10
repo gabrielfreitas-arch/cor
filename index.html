@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>Cyberpunk Heart Interface</title>
+    <style>
+        body { margin: 0; background-color: #000; overflow: hidden; font-family: 'Consolas', monospace; }
+        canvas { display: block; }
+
+        /* Barra de Código Lateral */
+        #code-bar {
+            position: absolute; left: 0; top: 0; width: 15%; height: 100%;
+            background: rgba(0, 0, 0, 0.5); border-right: 1px solid rgba(0, 255, 255, 0.2);
+            color: #0f0; font-size: 11px; padding: 10px; opacity: 0.4; pointer-events: none;
+            overflow: hidden;
+        }
+
+        /* Moldura Polaroid */
+        #ui-container {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            display: none; opacity: 0; transition: opacity 0.5s ease;
+            z-index: 10;
+        }
+
+        .polaroid {
+            background: #fff; padding: 15px 15px 60px 15px;
+            box-shadow: 0 0 30px rgba(255, 215, 0, 0.6), 0 0 60px rgba(0, 255, 255, 0.3);
+            border: 2px solid #ffd700; transform-origin: center;
+        }
+
+        .polaroid img {
+            width: 300px; height: 300px; object-fit: cover; display: block;
+        }
+
+        #status-text {
+            color: #ffd700; text-align: center; margin-top: 20px;
+            text-shadow: 0 0 10px #ffd700; font-weight: bold; letter-spacing: 2px;
+        }
+
+        #v-feed { position: absolute; bottom: 10px; right: 10px; width: 150px; border: 1px solid #ffd700; opacity: 0.6; }
+    </style>
+</head>
+<body>
+
+<div id="code-bar">
+    <div id="code-content"></div>
+</div>
+
+<video id="input_video" style="display:none"></video>
+<canvas id="v-feed"></canvas>
+
+<div id="ui-container">
+    <div class="polaroid" id="photo-card">
+        <img src="1.jpeg" id="gallery-img">
+    </div>
+    <div id="status-text">ENCRYPTED_DATA_01</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+    // --- Configuração da Cena 3D ---
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const particleCount = 4000;
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(particleCount * 3);
+    const colors = new Float32Array(particleCount * 3);
+    
+    // Equação do Coração 3D
+    function setHeartPos(i, target) {
+        let t = Math.random() * Math.PI * 2;
+        let u = Math.random() * Math.PI * 2;
+        let x = 16 * Math.pow(Math.sin(t), 3);
+        let y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+        let z = Math.sin(u) * 5; 
+        target[i*3] = x * 0.15;
+        target[i*3+1] = y * 0.15;
+        target[i*3+2] = z * 0.1;
+    }
+
+    const initialPos = new Float32Array(particleCount * 3);
+    const burstPos = new Float32Array(particleCount * 3);
+
+    for(let i=0; i<particleCount; i++) {
+        setHeartPos(i, initialPos);
+        burstPos[i*3] = (Math.random() - 0.5) * 40;
+        burstPos[i*3+1] = (Math.random() - 0.5) * 40;
+        burstPos[i*3+2] = (Math.random() - 0.5) * 40;
+        
+        // Cores baseadas na imagem (Azul/Ciano/Dourado)
+        const mixedColor = new THREE.Color();
+        mixedColor.setHSL(Math.random() > 0.8 ? 0.13 : 0.55, 0.8, 0.6); // 80% azul, 20% dourado
+        colors[i*3] = mixedColor.r;
+        colors[i*3+1] = mixedColor.g;
+        colors[i*3+2] = mixedColor.b;
+    }
+
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(initialPos), 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const material = new THREE.PointsMaterial({
+        size: 0.07,
+        vertexColors: true,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        opacity: 0.8
+    });
+
+    const heartPoints = new THREE.Points(geometry, material);
+    scene.add(heartPoints);
+    camera.position.z = 10;
+
+    // --- MediaPipe Hands ---
+    let exploded = false;
+    let currentScale = 1;
+    let imgIdx = 1;
+    const ui = document.getElementById('ui-container');
+    const photo = document.getElementById('photo-card');
+    const galleryImg = document.getElementById('gallery-img');
+
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7 });
+
+    hands.onResults((results) => {
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const lms = results.multiHandLandmarks[0];
+            
+            // 1. Abrir/Fechar Mão (Explosão)
+            const tip = lms[8].y;
+            const palm = lms[5].y;
+            if (tip < palm - 0.1) { // Mão aberta
+                exploded = true;
+                ui.style.display = 'block';
+                setTimeout(() => ui.style.opacity = '1', 50);
+            } else { // Mão fechada
+                exploded = false;
+                ui.style.opacity = '0';
+            }
+
+            // 2. Pinch Zoom (Polegar e Indicador)
+            const dist = Math.hypot(lms[8].x - lms[4].x, lms[8].y - lms[4].y);
+            currentScale = THREE.MathUtils.lerp(currentScale, dist * 6, 0.1);
+            photo.style.transform = `scale(${currentScale})`;
+
+            // 3. Rotação das partículas conforme movimento X
+            heartPoints.rotation.y += (lms[9].x - 0.5) * 0.1;
+        }
+    });
+
+    const cameraSrc = new Camera(document.getElementById('input_video'), {
+        onFrame: async () => { await hands.send({image: document.getElementById('input_video')}); },
+        width: 640, height: 480
+    });
+    cameraSrc.start();
+
+    // --- Loop de Animação ---
+    function animate() {
+        requestAnimationFrame(animate);
+        const posAttr = heartPoints.geometry.attributes.position;
+        
+        for(let i=0; i<particleCount; i++) {
+            const idx = i * 3;
+            const targetX = exploded ? burstPos[idx] : initialPos[idx];
+            const targetY = exploded ? burstPos[idx+1] : initialPos[idx+1];
+            const targetZ = exploded ? burstPos[idx+2] : initialPos[idx+2];
+
+            posAttr.array[idx] += (targetX - posAttr.array[idx]) * 0.08;
+            posAttr.array[idx+1] += (targetY - posAttr.array[idx+1]) * 0.08;
+            posAttr.array[idx+2] += (targetZ - posAttr.array[idx+2]) * 0.08;
+        }
+        
+        posAttr.needsUpdate = true;
+        heartPoints.rotation.z += 0.002;
+        renderer.render(scene, camera);
+    }
+    animate();
+
+    // Simulação de troca de imagem (Thumbs up ou Clique para teste)
+    window.addEventListener('keydown', (e) => {
+        if(e.code === 'Space') {
+            imgIdx = (imgIdx % 5) + 1;
+            galleryImg.src = `${imgIdx}.jpeg`;
+            document.getElementById('status-text').innerText = `DATA_RECOVERED_0${imgIdx}`;
+        }
+    });
+
+    // Simulação do Código Lateral
+    const codeLines = ["fetch('/api/heart_core').then()", "system.integrity = 1.0;", "while(alive){ code(); }", "matrix.gold_status = true;", "overlay.render(cyan_glow);"];
+    setInterval(() => {
+        const div = document.createElement('div');
+        div.innerText = codeLines[Math.floor(Math.random()*codeLines.length)];
+        document.getElementById('code-content').prepend(div);
+        if(document.getElementById('code-content').children.length > 30) document.getElementById('code-content').lastChild.remove();
+    }, 500);
+
+</script>
+</body>
+</html>
